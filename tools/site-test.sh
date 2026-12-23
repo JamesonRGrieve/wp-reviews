@@ -89,4 +89,4 @@ fi
 WP="$store/bin/wp" python3 -I "$repo/tests/WordPress/checks.py" "$site" morgan 2>&1 | tee "$result/checks.log"
 status="${PIPESTATUS[0]}"
 echo "site-test: $([ "$status" = 0 ] && echo PASS || echo FAIL) at $(git -C "$repo" rev-parse --short HEAD), WordPress $WORDPRESS"
-exit "$status"
+[ "$status" = 0 ]

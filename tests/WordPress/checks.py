@@ -1,4 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
+# Copyright (C) 2026 Jameson Grieve
 """The plugin on a real WordPress, used the way its owner uses it: through the browser's requests.
 
 python3 checks.py <site url> <admin user>, with ADMIN_PASSWORD in the environment and WP set to the wp command.
@@ -14,7 +15,8 @@ import sys
 import urllib.error
 import urllib.parse
 import urllib.request
-from typing import override
+from http.client import HTTPMessage
+from typing import IO, override
 
 SETTINGS = "/wp-admin/options-general.php?page=wp-reviews"
 REVIEW = 'class="wp-reviews__review"'
@@ -26,7 +28,9 @@ class Stay(urllib.request.HTTPRedirectHandler):
     """A redirect is an answer to look at, not to follow."""
 
     @override
-    def redirect_request(self, *_: object) -> None:
+    def redirect_request(
+        self, req: urllib.request.Request, fp: IO[bytes], code: int, msg: str, headers: HTTPMessage, newurl: str
+    ) -> None:
         return None
 
 
@@ -71,12 +75,12 @@ class Browser:
                 return {tag["name"]: html.unescape(tag.get("value", "")) for tag in tags if tag.get("name")}
         return None
 
-    def press(self, action: str, **fields: str) -> Answer:
+    def press(self, action: str, fields: dict[str, str] | None = None) -> Answer:
         """Fill in and send that form."""
         form = self.form(action)
         if form is None:
             sys.exit(f"the settings page has no form for {action}")
-        return self.ask("/wp-admin/admin-post.php", form | fields)
+        return self.ask("/wp-admin/admin-post.php", form | (fields or {}))
 
 
 class Checks:
@@ -134,10 +138,12 @@ class Checks:
         """Check what the settings page stores, and what it shows of it."""
         self.owner.press(
             "wp_reviews_save",
-            wp_reviews_client_id="demo-id",
-            wp_reviews_client_secret="demo-secret",
-            wp_reviews_location="123",
-            wp_reviews_link="https://maps.example.com/roastery",
+            {
+                "wp_reviews_client_id": "demo-id",
+                "wp_reviews_client_secret": "demo-secret",
+                "wp_reviews_location": "123",
+                "wp_reviews_link": "https://maps.example.com/roastery",
+            },
         )
         location = self.wp("option", "get", "wp_reviews_location")
         self.check("a bare number becomes a location", passed=location == "locations/123", found=location)
@@ -145,7 +151,7 @@ class Checks:
         self.check("the secret is not readable in the database", passed=bool(stored) and "demo-secret" not in stored)
         page = self.owner.ask(SETTINGS).text
         self.check("the page doesn't show the secret", passed="demo-secret" not in page)
-        self.owner.press("wp_reviews_save", wp_reviews_client_secret="")
+        self.owner.press("wp_reviews_save", {"wp_reviews_client_secret": ""})
         kept = self.wp("option", "get", "wp_reviews_client_secret")
         self.check("saving with an empty secret keeps it", passed=kept == stored)
 

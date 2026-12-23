@@ -39,8 +39,8 @@ on your site; disconnect first if you also want the access withdrawn.
 
 ## Status
 
-Not released yet, and never run against Google: it follows Google's published description of the API and has only been
-tested with made-up answers.
+Not released yet, and never run against Google. It follows Google's published description of the API, and is tested on a
+real WordPress with a stand-in for Google that gives made-up answers.
 
 Requires WordPress 7.0 and PHP 8.3.
 
