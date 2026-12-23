@@ -9,6 +9,8 @@ SOP *Stack Standards → PHP*.
 - `src/Wp/` — the WordPress side. `Store` is the only place that reads or writes options.
 - `tools/ci.sh` — the gate, on a build runner lane or GitHub Actions, never on the desktop. `tools/ratchet.py` and
   `tools/test_ratchet.py` are shared, byte-identical; change them in opnsense-alloy first.
+- `tools/site-test.sh` — the plugin on a throwaway WordPress, on a runner lane. `tests/WordPress/site.php` answers for
+  Google there; `checks.py` uses the plugin through the browser's requests.
 
 ## Rules
 
