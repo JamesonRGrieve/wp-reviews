@@ -18,7 +18,9 @@ final class Refresh
 
     public static function register(): void
     {
-        add_action(self::HOOK, self::run(...));
+        add_action(self::HOOK, static function (): void {
+            self::run();
+        });
         add_action('init', self::schedule(...));
     }
 
