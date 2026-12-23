@@ -1,0 +1,32 @@
+/* SPDX-License-Identifier: AGPL-3.0-or-later */
+.wp-reviews__list {
+	display: grid;
+	gap: 1.5rem;
+	grid-template-columns: repeat(auto-fill, minmax(min(18rem, 100%), 1fr));
+	list-style: none;
+	margin: 0;
+	padding: 0;
+}
+.wp-reviews__summary {
+	font-weight: 600;
+}
+.wp-reviews__photo {
+	border-radius: 50%;
+	display: block;
+}
+.wp-reviews__author,
+.wp-reviews__stars {
+	display: block;
+}
+.wp-reviews__date {
+	font-size: 0.875em;
+}
+.wp-reviews__text,
+.wp-reviews__reply {
+	margin-top: 0.5rem;
+	overflow-wrap: anywhere;
+}
+.wp-reviews__reply {
+	border-inline-start: 2px solid currentcolor;
+	padding-inline-start: 0.75rem;
+}
