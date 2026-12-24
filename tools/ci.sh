@@ -12,11 +12,13 @@
 #   Tools then run in throwaway podman containers built from tools/ci/*.Containerfile. CI_RUNTIME=podman (default).
 #
 # Fast tier: ratchet self-test → install (composer, uv; frozen) → hard gates (php -l, PHP-CS-Fixer zero diff, ruff
-# format zero diff, composer validate + audit) → each measuring tool into <result dir>/measure/<tool>.{out,rc} →
+# format zero diff, composer validate + audit; Prettier zero diff in a plugin with TypeScript) → each measuring tool into <result dir>/measure/<tool>.{out,rc} →
 # `ratchet.py check fast`. Slow tier, only once fast is green: PHPUnit (JUnit + Clover) and pytest (JUnit + coverage)
-# → `ratchet.py check slow` → `ratchet.py final`. Exit 0 only when every gate passed and the baseline is current.
+# and Vitest (JUnit + coverage) → `ratchet.py check slow` → `ratchet.py final`. Exit 0 only when every gate passed and the baseline is current.
 # Compat (a second PHP version, CI_RUNTIME=local only): php -l and PHPUnit on the PHP on PATH, with the locked
 # dependencies. It judges no ratchet: the metrics are measured once, on the version in php.Containerfile.
+# A plugin with TypeScript has a package.json. WordPress serves a plugin as its repository stands, so assets/js/ is
+# committed, built from src/admin/, and the gate fails when a rebuild differs (stale_built_scripts).
 # Bootstrap (a new repo's first run, and any dependency bump; runner lane only): resolve the lockfiles and apply both
 # formatters, as one patch to commit; run it in a gate worktree, which it leaves dirty.
 set -uo pipefail
@@ -45,7 +47,7 @@ main() {
 
 	step "ratchet self-test" python3 -I "$repo/tools/test_ratchet.py" || return 1
 
-	local -a php py
+	local -a php py node
 	case "$runtime" in
 	podman)
 		# Rootless podman gives each container a cgroup outside the job's scope, where the lane's memory cap does not
@@ -59,12 +61,19 @@ main() {
 		php=(podman run --rm --cgroups=disabled --network host -v "$repo:/app:Z" -w /app -e COMPOSER_IPRESOLVE=4 "localhost/$job-php")
 		py=(podman run --rm --cgroups=disabled --network host -v "$repo:/app:Z" -w /app -e UV_PROJECT_ENVIRONMENT=/app/.venv
 			-e UV_LINK_MODE=copy -e UV_PYTHON_DOWNLOADS=never "localhost/$job-python")
+		if [ -f "$repo/package.json" ]; then
+			mkdir "$store/node_modules" || return 1
+			step "node image" podman build -q --network host --memory "$cap" --memory-swap "$cap" -t "localhost/$job-node" -f "$repo/tools/ci/node.Containerfile" "$repo/tools/ci" || return 1
+			node=(podman run --rm --cgroups=disabled --network host -v "$repo:/app:Z" -v "$store/node_modules:/app/node_modules:Z" -w /app -e CI=1
+				-e NODE_OPTIONS=--max-old-space-size=3072 -e COREPACK_ENABLE_DOWNLOAD_PROMPT=0 -e npm_config_store_dir=/app/node_modules/.pnpm-store "localhost/$job-node")
+		fi
 		;;
 	local)
 		cd "$repo" || return 1
 		export COMPOSER_IPRESOLVE=4 UV_PROJECT_ENVIRONMENT="$repo/.venv" UV_LINK_MODE=copy UV_PYTHON_DOWNLOADS=never
 		php=(env)
 		py=(env)
+		node=(env CI=1 NODE_OPTIONS=--max-old-space-size=3072 npm_config_store_dir="$repo/node_modules/.pnpm-store")
 		;;
 	*)
 		echo "ci: FAIL, CI_RUNTIME must be podman or local, not '$runtime'" >&2
@@ -79,6 +88,12 @@ main() {
 		step "uv sync" "${py[@]}" uv sync --frozen || return 1
 		step "php-cs-fixer fix" "${php[@]}" vendor/bin/php-cs-fixer fix || return 1
 		step "ruff format" "${py[@]}" uv run --frozen ruff format . || return 1
+		if [ -f "$repo/package.json" ]; then
+			step "pnpm install" "${node[@]}" pnpm install --no-frozen-lockfile || return 1
+			step "prettier write" "${node[@]}" pnpm exec prettier --write . || return 1
+			step "build" "${node[@]}" pnpm run build || return 1
+			git -c safe.directory='*' -C "$repo" add --intent-to-add -- pnpm-lock.yaml assets/js || return 1
+		fi
 		git -c safe.directory='*' -C "$repo" add --intent-to-add -- composer.lock uv.lock || return 1
 		git -c safe.directory='*' -C "$repo" diff --binary >"$result/bootstrap.patch" || return 1
 		echo "ci: $result/bootstrap.patch holds the lockfiles and formatting; apply and commit it, then run the gate"
@@ -103,10 +118,15 @@ main() {
 	fi
 	step "php-cs-fixer (zero diff)" "${php[@]}" vendor/bin/php-cs-fixer fix --dry-run --diff || return 1
 	step "ruff format (zero diff)" "${py[@]}" uv run --frozen ruff format --diff . || return 1
+	if [ -f "$repo/package.json" ]; then
+		step "pnpm install" "${node[@]}" pnpm install --frozen-lockfile || return 1
+		step "prettier (zero diff)" "${node[@]}" pnpm exec prettier --check . || return 1
+	fi
 
 	# ---- fast tier: measure, then judge ------------------------------------------------------------------------
 	record "$measure" phpstan "${php[@]}" vendor/bin/phpstan analyse --error-format=json --no-progress --memory-limit=2G
-	record "$measure" psalm "${php[@]}" vendor/bin/psalm --no-progress --no-cache --stats
+	# On GitHub, Psalm would mark its findings as errors on a green run; they don't count here (psalm.xml).
+	record "$measure" psalm "${php[@]}" vendor/bin/psalm --no-progress --no-cache --stats --output-format=console
 	record "$measure" basedpyright "${py[@]}" uv run --frozen basedpyright --outputjson
 	record "$measure" ruff "${py[@]}" uv run --frozen ruff check --output-format json .
 	record "$measure" vulture "${py[@]}" uv run --frozen vulture tools --min-confidence 80
@@ -116,6 +136,17 @@ main() {
 		: >"$measure/shellcheck.out" && echo 0 >"$measure/shellcheck.rc"
 	else
 		record "$measure" shellcheck "${py[@]}" uv run --frozen shellcheck -f json1 "${scripts[@]}"
+	fi
+	if [ -f "$repo/package.json" ]; then
+		step "build" "${node[@]}" pnpm run build || return 1
+		record "$measure" js-build git -c safe.directory='*' -C "$repo" diff --exit-code --name-only -- assets/js
+		record "$measure" vue-tsc "${node[@]}" pnpm exec tsc --noEmit -p tsconfig.json
+		record "$measure" type-coverage "${node[@]}" pnpm exec type-coverage --strict
+		record "$measure" eslint "${node[@]}" pnpm exec eslint -f json .
+		record "$measure" biome "${node[@]}" pnpm exec biome lint --reporter=json src esbuild.config.mjs eslint.config.mjs vitest.config.ts
+		record "$measure" knip "${node[@]}" pnpm exec knip --reporter json
+		record "$measure" depcruise "${node[@]}" pnpm exec depcruise src --output-type json
+		show_findings "$measure" js-build vue-tsc type-coverage eslint biome knip depcruise
 	fi
 	record "$measure" scan python3 -I "$repo/tools/ratchet.py" scan "$repo" /dev/stdout
 	show_findings "$measure" phpstan psalm basedpyright ruff vulture shellcheck
@@ -131,6 +162,12 @@ main() {
 		save_report "$measure" phpunit-clover "$repo/.ci/clover.xml"
 	else
 		echo "ci: phpunit not run (no PHP source yet)"
+	fi
+	if [ -f "$repo/package.json" ]; then
+		"${node[@]}" pnpm exec vitest run --coverage --coverage.reporter=json-summary --coverage.reporter=text --coverage.reportsDirectory=.ci/coverage \
+			--reporter=default --reporter=junit --outputFile=.ci/junit-js.xml
+		save_report "$measure" vitest-junit "$repo/.ci/junit-js.xml"
+		save_report "$measure" vitest-coverage "$repo/.ci/coverage/coverage-summary.json"
 	fi
 	"${py[@]}" uv run --frozen pytest --junitxml=.ci/junit-py.xml --cov=tools --cov-branch \
 		--cov-report=json:.ci/coverage-py.json
