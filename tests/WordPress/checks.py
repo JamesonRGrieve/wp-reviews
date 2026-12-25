@@ -221,7 +221,8 @@ class Checks:
         self.check("Disconnect deletes the token and the reviews", passed=not left, found=left)
         self.wp("plugin", "deactivate", "wp-reviews")
         self.check("deactivating stops the daily job", passed=not self.scheduled())
-        self.wp("plugin", "uninstall", "wp-reviews")
+        # The plugin's folder is the repo itself, read-only: never let WordPress delete it.
+        self.wp("plugin", "uninstall", "wp-reviews", "--skip-delete")
         self.check("uninstalling leaves nothing behind", passed=not self.options(), found=self.options())
 
 
